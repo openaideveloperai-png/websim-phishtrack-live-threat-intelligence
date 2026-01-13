@@ -8,15 +8,18 @@ import {
   CheckCircle, 
   Activity, 
   Globe, 
-  Terminal,
-  Zap,
-  Info,
-  ChevronRight,
-  Filter,
-  PlusCircle,
-  Clock,
-  Send,
-  X
+  Terminal, 
+  Zap, 
+  Info, 
+  ChevronRight, 
+  Filter, 
+  PlusCircle, 
+  Clock, 
+  Send, 
+  X,
+  Target,
+  Radar,
+  Bug
 } from 'lucide-react';
 import { clsx } from 'clsx';
 import { twMerge } from 'tailwind-merge';
@@ -169,7 +172,7 @@ function AnalysisModal({ threat, onClose }) {
   );
 }
 
-function Sidebar({ stats, onAddClick }) {
+function Sidebar({ stats, onAddClick, activeTab, setActiveTab }) {
   return (
     <div className="w-64 border-r border-zinc-800 bg-[#0a0a0a] flex flex-col p-4 gap-6 shrink-0">
       <div className="flex items-center gap-2 mb-2">
@@ -182,16 +185,37 @@ function Sidebar({ stats, onAddClick }) {
         </div>
       </div>
 
+      <nav className="space-y-1">
+        <button 
+          onClick={() => setActiveTab('feed')}
+          className={cn(
+            "w-full flex items-center gap-3 px-3 py-2 rounded text-xs font-bold transition-colors",
+            activeTab === 'feed' ? "bg-red-500/10 text-red-500 border border-red-500/20" : "text-zinc-500 hover:bg-zinc-900"
+          )}
+        >
+          <Activity size={14} /> THREAT FEED
+        </button>
+        <button 
+          onClick={() => setActiveTab('hunt')}
+          className={cn(
+            "w-full flex items-center gap-3 px-3 py-2 rounded text-xs font-bold transition-colors",
+            activeTab === 'hunt' ? "bg-red-500/10 text-red-500 border border-red-500/20" : "text-zinc-500 hover:bg-zinc-900"
+          )}
+        >
+          <Radar size={14} /> DOMAIN HUNTER
+        </button>
+      </nav>
+
       <div className="space-y-4">
         <div>
-          <div className="text-[10px] text-zinc-500 font-bold uppercase mb-2">Global Stats</div>
+          <div className="text-[10px] text-zinc-500 font-bold uppercase mb-2">System Status</div>
           <div className="space-y-2">
             <div className="flex justify-between items-center p-2 bg-zinc-900 rounded border border-zinc-800">
-              <span className="text-[11px] text-zinc-400">Verified Active</span>
+              <span className="text-[11px] text-zinc-400">Verified</span>
               <span className="text-xs font-bold text-green-400">{stats.active}</span>
             </div>
             <div className="flex justify-between items-center p-2 bg-zinc-900 rounded border border-zinc-800">
-              <span className="text-[11px] text-zinc-400">Queue Process</span>
+              <span className="text-[11px] text-zinc-400">Scanning</span>
               <span className="text-xs font-bold text-yellow-500">{stats.queued}</span>
             </div>
           </div>
@@ -332,6 +356,180 @@ function AddModal({ onAdd, onClose }) {
   );
 }
 
+function HuntView({ onAddThreat }) {
+  const [target, setTarget] = useState('');
+  const [results, setResults] = useState([]);
+  const [hunting, setHunting] = useState(false);
+  const [progress, setProgress] = useState(0);
+
+  const generatePermutations = (domain) => {
+    const [name, tld] = domain.split('.');
+    if (!name || !tld) return [];
+
+    const commonTlds = ['com', 'net', 'org', 'xyz', 'top', 'info', 'support', 'security', 'login'];
+    const perms = new Set();
+
+    // 1. TLD Swapping
+    commonTlds.forEach(t => perms.add(`${name}.${t}`));
+
+    // 2. Homoglyphs
+    const glyphs = { 'o': '0', 'l': '1', 'i': '1', 'e': '3', 'a': '4' };
+    let homoglyph = name;
+    Object.keys(glyphs).forEach(char => {
+      homoglyph = homoglyph.replace(new RegExp(char, 'g'), glyphs[char]);
+    });
+    perms.add(`${homoglyph}.${tld}`);
+
+    // 3. Hyphenation
+    perms.add(`${name}-support.${tld}`);
+    perms.add(`${name}-login.${tld}`);
+    perms.add(`verify-${name}.${tld}`);
+    perms.add(`official-${name}.${tld}`);
+
+    // 4. Subdomains
+    perms.add(`${name}.${tld}.secure-login.com`);
+    perms.add(`login.${name}.${tld}`);
+
+    return Array.from(perms).filter(p => p !== domain);
+  };
+
+  const startHunt = async (e) => {
+    e.preventDefault();
+    if (!target) return;
+    
+    setHunting(true);
+    setResults([]);
+    setProgress(0);
+    
+    const candidates = generatePermutations(target);
+    const total = candidates.length;
+
+    for (let i = 0; i < candidates.length; i++) {
+      const domain = candidates[i];
+      const url = `http://${domain}`;
+      
+      setProgress(Math.floor(((i + 1) / total) * 100));
+
+      try {
+        // We use a shorter timeout for the hunter to keep it snappy
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 4000);
+        
+        const res = await fetch(`https://api.allorigins.win/get?url=${encodeURIComponent(url)}`, { signal: controller.signal });
+        clearTimeout(timeoutId);
+
+        if (res.ok) {
+          const result = {
+            url,
+            domain,
+            status: 'suspicious',
+            timestamp: new Date().toISOString()
+          };
+          setResults(prev => [result, ...prev]);
+          
+          // Auto-verify if it looks like a real threat
+          onAddThreat({
+            url,
+            target: target.split('.')[0],
+            type: 'Typosquatting/Phish',
+            discovered: new Date().toISOString(),
+            lastVerified: new Date().toISOString(),
+            status: 'active',
+            risk: 'critical',
+            source: 'DNSTwist Hunter'
+          });
+        }
+      } catch (err) {
+        // Domain likely doesn't resolve or is inactive
+      }
+    }
+    setHunting(false);
+  };
+
+  return (
+    <div className="flex flex-col h-full p-6">
+      <div className="max-w-2xl w-full mx-auto space-y-6">
+        <div className="space-y-2">
+          <h2 className="text-xl font-black text-white flex items-center gap-2">
+            <Target className="text-red-500" /> DOMAIN HUNTER
+          </h2>
+          <p className="text-xs text-zinc-500 font-mono">
+            Input a legitimate domain to scan for potential phishing permutations and typosquatting clones currently active on the web.
+          </p>
+        </div>
+
+        <form onSubmit={startHunt} className="flex gap-2">
+          <input 
+            type="text" 
+            placeholder="e.g. apple.com, steamcommunity.com, binance.com"
+            className="flex-1 bg-black border border-zinc-800 rounded p-3 text-sm focus:ring-1 focus:ring-red-500 outline-none"
+            value={target}
+            onChange={(e) => setTarget(e.target.value)}
+            disabled={hunting}
+          />
+          <button 
+            type="submit"
+            disabled={hunting || !target}
+            className="px-6 py-2 bg-red-600 hover:bg-red-700 disabled:bg-zinc-800 text-white rounded text-xs font-bold transition-all flex items-center gap-2"
+          >
+            {hunting ? <Bug className="animate-bounce" size={14} /> : <Search size={14} />}
+            {hunting ? 'SCANNING...' : 'START HUNT'}
+          </button>
+        </form>
+
+        {hunting && (
+          <div className="w-full bg-zinc-900 h-1.5 rounded-full overflow-hidden">
+            <div 
+              className="bg-red-500 h-full transition-all duration-300 shadow-[0_0_10px_rgba(239,68,68,0.5)]" 
+              style={{ width: `${progress}%` }} 
+            />
+          </div>
+        )}
+
+        <div className="space-y-3">
+          <h3 className="text-[10px] font-bold text-zinc-500 uppercase flex items-center justify-between">
+            <span>Discovery Log</span>
+            {results.length > 0 && <span className="text-green-500">{results.length} Active Candidates Found</span>}
+          </h3>
+          
+          <div className="bg-zinc-900/50 border border-zinc-800 rounded-lg overflow-hidden min-h-[300px]">
+            {results.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center p-20 text-zinc-700 gap-2">
+                <Radar size={32} className={cn(hunting && "animate-spin")} />
+                <span className="text-xs font-mono uppercase tracking-widest">
+                  {hunting ? 'Probing Permutations...' : 'Enter a domain to begin'}
+                </span>
+              </div>
+            ) : (
+              <div className="divide-y divide-zinc-800">
+                {results.map((res, i) => (
+                  <div key={i} className="p-3 flex items-center justify-between hover:bg-zinc-800/50 transition-colors">
+                    <div className="flex flex-col">
+                      <span className="text-xs font-bold text-red-400 font-mono">{res.domain}</span>
+                      <span className="text-[10px] text-zinc-600">{res.url}</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="text-[10px] bg-green-500/10 text-green-500 border border-green-500/20 px-2 py-0.5 rounded font-bold uppercase">
+                        Active
+                      </span>
+                      <button 
+                        onClick={() => window.open(res.url, '_blank')}
+                        className="p-1.5 text-zinc-500 hover:text-white transition-colors"
+                      >
+                        <ExternalLink size={14} />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   const [threats, setThreats] = useState([]);
   const [selectedThreat, setSelectedThreat] = useState(null);
@@ -339,6 +537,7 @@ function App() {
   const [search, setSearch] = useState('');
   const [scanning, setScanning] = useState(true);
   const [queuedUrls, setQueuedUrls] = useState([]);
+  const [activeTab, setActiveTab] = useState('feed');
 
   // Actual logic to fetch real phishing URLs from a public GitHub repository
   useEffect(() => {
@@ -412,78 +611,94 @@ function App() {
     queued: queuedUrls.length
   }), [threats, queuedUrls]);
 
+  const onAddThreat = (t) => {
+    setThreats(prev => {
+      if (prev.find(p => p.url === t.url)) return prev;
+      playAlert();
+      return [{ id: Math.random().toString(36).substr(2, 9), ...t }, ...prev].slice(0, 100);
+    });
+  };
+
   return (
     <div className="h-screen w-full flex bg-[#0a0a0a] cyber-grid">
       <Sidebar 
         stats={stats} 
         onAddClick={() => setShowAddModal(true)}
+        activeTab={activeTab}
+        setActiveTab={setActiveTab}
       />
 
       <main className="flex-1 flex flex-col min-w-0">
-        {/* Top Header */}
-        <header className="h-14 border-b border-zinc-800 bg-zinc-900/40 backdrop-blur-sm flex items-center px-6 justify-between gap-4">
-          <div className="flex-1 max-w-xl relative">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" size={14} />
-            <input 
-              type="text" 
-              placeholder="Search targets or domains..."
-              className="w-full bg-black/50 border border-zinc-800 rounded-full py-2 pl-10 pr-4 text-xs focus:border-red-500/50 outline-none transition-all"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-            />
-          </div>
-          <div className="flex items-center gap-4">
-            <div className="flex items-center gap-2">
-              <div className="w-1.5 h-1.5 bg-green-500 rounded-full shadow-[0_0_5px_rgba(34,197,94,0.5)]" />
-              <span className="text-[10px] font-bold text-zinc-400">ENGINE: ONLINE</span>
-            </div>
-            <div className="h-4 w-[1px] bg-zinc-800" />
-            <div className="flex items-center gap-1 text-[10px] text-zinc-500 font-mono">
-              <Globe size={12} />
-              SCANNING: WORLDWIDE
-            </div>
-          </div>
-        </header>
+        {activeTab === 'feed' ? (
+          <>
+            {/* Top Header */}
+            <header className="h-14 border-b border-zinc-800 bg-zinc-900/40 backdrop-blur-sm flex items-center px-6 justify-between gap-4">
+              <div className="flex-1 max-w-xl relative">
+                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" size={14} />
+                <input 
+                  type="text" 
+                  placeholder="Search targets or domains..."
+                  className="w-full bg-black/50 border border-zinc-800 rounded-full py-2 pl-10 pr-4 text-xs focus:border-red-500/50 outline-none transition-all"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                />
+              </div>
+              <div className="flex items-center gap-4">
+                <div className="flex items-center gap-2">
+                  <div className="w-1.5 h-1.5 bg-green-500 rounded-full shadow-[0_0_5px_rgba(34,197,94,0.5)]" />
+                  <span className="text-[10px] font-bold text-zinc-400">ENGINE: ONLINE</span>
+                </div>
+                <div className="h-4 w-[1px] bg-zinc-800" />
+                <div className="flex items-center gap-1 text-[10px] text-zinc-500 font-mono">
+                  <Globe size={12} />
+                  SCANNING: WORLDWIDE
+                </div>
+              </div>
+            </header>
 
-        {/* List Content */}
-        <div className="flex-1 overflow-auto relative">
-          {scanning ? (
-            <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-[#0a0a0a]/50">
-              <Activity className="text-red-600 animate-spin" size={32} />
-              <span className="text-xs font-mono animate-pulse">SYNCHRONIZING THREAT FEED...</span>
+            {/* List Content */}
+            <div className="flex-1 overflow-auto relative">
+              {scanning ? (
+                <div className="absolute inset-0 flex flex-col items-center justify-center gap-4 bg-[#0a0a0a]/50">
+                  <Activity className="text-red-600 animate-spin" size={32} />
+                  <span className="text-xs font-mono animate-pulse">SYNCHRONIZING THREAT FEED...</span>
+                </div>
+              ) : (
+                <table className="w-full text-left border-collapse">
+                  <thead className="sticky top-0 bg-zinc-900/80 backdrop-blur shadow-sm z-10">
+                    <tr>
+                      <th className="py-3 px-4 text-[10px] font-bold text-zinc-500 uppercase tracking-widest border-b border-zinc-800">Threat Source / URL</th>
+                      <th className="py-3 px-4 text-[10px] font-bold text-zinc-500 uppercase tracking-widest border-b border-zinc-800">Classification</th>
+                      <th className="py-3 px-4 text-[10px] font-bold text-zinc-500 uppercase tracking-widest border-b border-zinc-800">Timestamp</th>
+                      <th className="py-3 px-4 text-[10px] font-bold text-zinc-500 uppercase tracking-widest border-b border-zinc-800 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredThreats.map((threat) => (
+                      <ThreatRow 
+                        key={threat.id} 
+                        threat={threat} 
+                        onAnalyze={setSelectedThreat}
+                      />
+                    ))}
+                    {filteredThreats.length === 0 && (
+                      <tr>
+                        <td colSpan="4" className="py-20 text-center">
+                          <div className="flex flex-col items-center gap-2 opacity-30">
+                            <Search size={40} />
+                            <span className="text-xs">NO THREATS MATCHING CRITERIA</span>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              )}
             </div>
-          ) : (
-            <table className="w-full text-left border-collapse">
-              <thead className="sticky top-0 bg-zinc-900/80 backdrop-blur shadow-sm z-10">
-                <tr>
-                  <th className="py-3 px-4 text-[10px] font-bold text-zinc-500 uppercase tracking-widest border-b border-zinc-800">Threat Source / URL</th>
-                  <th className="py-3 px-4 text-[10px] font-bold text-zinc-500 uppercase tracking-widest border-b border-zinc-800">Classification</th>
-                  <th className="py-3 px-4 text-[10px] font-bold text-zinc-500 uppercase tracking-widest border-b border-zinc-800">Timestamp</th>
-                  <th className="py-3 px-4 text-[10px] font-bold text-zinc-500 uppercase tracking-widest border-b border-zinc-800 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filteredThreats.map((threat) => (
-                  <ThreatRow 
-                    key={threat.id} 
-                    threat={threat} 
-                    onAnalyze={setSelectedThreat}
-                  />
-                ))}
-                {filteredThreats.length === 0 && (
-                  <tr>
-                    <td colSpan="4" className="py-20 text-center">
-                      <div className="flex flex-col items-center gap-2 opacity-30">
-                        <Search size={40} />
-                        <span className="text-xs">NO THREATS MATCHING CRITERIA</span>
-                      </div>
-                    </td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
-          )}
-        </div>
+          </>
+        ) : (
+          <HuntView onAddThreat={onAddThreat} />
+        )}
       </main>
 
       <AnalysisModal 
